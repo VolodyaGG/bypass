@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,7 +25,7 @@ jobs:
       - run: poetry check --lock
       - run: poetry run pytest -q --disable-warnings
   security:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,7 +43,7 @@ jobs:
           /tmp/gitleaks git --log-opts=--all --redact .
   image:
     needs: [tests, security]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
@@ -55,6 +55,9 @@ jobs:
         id: name
         run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
       - run: docker build --build-arg RENDER_GIT_COMMIT="$GITHUB_SHA" -t bypass-tested .
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Install browser test dependencies
         run: |
           pip install playwright==1.57.0
@@ -73,7 +76,7 @@ jobs:
           python scripts/browser_smoke.py
       - name: Container logs
         if: always()
-        run: docker logs bypass-smoke
+        run: docker logs bypass-smoke 2>/dev/null || true
       - name: Publish tested image
         if: github.event_name != 'pull_request'
         env:
@@ -86,7 +89,7 @@ jobs:
   deploy:
     needs: image
     if: vars.DEPLOY_ENABLED == 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     concurrency: bypass-production
     environment: production
     env:
@@ -126,7 +129,7 @@ jobs:
   render:
     needs: image
     if: vars.RENDER_ENABLED == 'true' && github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     concurrency: bypass-production
     env:
