@@ -24,8 +24,25 @@ jobs:
       - run: poetry install --with demo --no-interaction
       - run: poetry check --lock
       - run: poetry run pytest -q --disable-warnings
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan complete Git history for secrets
+        env:
+          GITLEAKS_VERSION: 8.30.1
+        run: |
+          curl --fail --silent --show-error --location -o /tmp/gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl --fail --silent --show-error --location -o /tmp/checksums.txt "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          cd /tmp
+          sed "s/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz/gitleaks.tar.gz/" checksums.txt | awk '$2 == "gitleaks.tar.gz"' | sha256sum --check --strict
+          tar -xzf gitleaks.tar.gz gitleaks
+          cd "$GITHUB_WORKSPACE"
+          /tmp/gitleaks git --log-opts=--all --redact .
   image:
-    needs: tests
+    needs: [tests, security]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -37,7 +54,11 @@ jobs:
       - name: Image name
         id: name
         run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-      - run: docker build -t bypass-tested .
+      - run: docker build --build-arg RENDER_GIT_COMMIT="$GITHUB_SHA" -t bypass-tested .
+      - name: Install browser test dependencies
+        run: |
+          pip install playwright==1.57.0
+          python -m playwright install --with-deps chromium
       - name: Smoke test the built container
         env:
           BYPASS_PASSWORD: smoke-only-password
@@ -49,7 +70,7 @@ jobs:
             if curl -fsS http://127.0.0.1:18000/api/health; then break; fi
             sleep 2
           done
-          python scripts/smoke.py
+          python scripts/browser_smoke.py
       - name: Container logs
         if: always()
         run: docker logs bypass-smoke
@@ -101,3 +122,26 @@ jobs:
         run: |
           case "$BYPASS_URL" in https://*) ;; *) exit 1 ;; esac
           python scripts/smoke.py
+
+  render:
+    needs: image
+    if: vars.RENDER_ENABLED == 'true' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency: bypass-production
+    env:
+      RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+      BYPASS_URL: https://bypass-demo.onrender.com
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Deploy and wait for checked commit
+        run: python scripts/deploy_render.py
+      - name: Install browser test dependencies
+        run: |
+          pip install playwright==1.57.0
+          python -m playwright install --with-deps chromium
+      - name: Verify published HTTPS in fresh browser sessions
+        run: python scripts/browser_smoke.py

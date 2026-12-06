@@ -6,7 +6,7 @@ services:
     region: frankfurt
     repo: https://github.com/VolodyaGG/bypass
     branch: feat/idz2-publication-ci-cd
-    autoDeployTrigger: checksPass
+    autoDeployTrigger: "off"
     healthCheckPath: /api/health
     envVars:
       - key: VPNFORGE_PUBLIC_DEMO

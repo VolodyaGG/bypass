@@ -109,6 +109,7 @@ def _error_body(code: str, message: str, status: int) -> JSONResponse:
 @dataclass
 class DeployJob:
     job_id: str
+    owner: str = ""
     status: str = "pending"
     history: list[dict[str, str]] = field(default_factory=list)
     error: str | None = None
@@ -272,7 +273,7 @@ def create_app(
             if request.url.hostname != settings.public_host:
                 return _error_body("invalid_host", "Invalid host", 400)
             path = request.url.path
-            allowed_api = path in {"/api/health", "/api/deploy/demo"} or bool(
+            allowed_api = path in {"/api/health", "/api/version", "/api/deploy/demo"} or bool(
                 re.fullmatch(r"/api/deploy/(stream|cancel)/[a-f0-9]{32}", path)
             )
             if path.startswith("/api/") and not allowed_api:
@@ -284,7 +285,7 @@ def create_app(
                     too_large = True
                 if too_large:
                     return _error_body("request_too_large", "Request too large", 413)
-            if path == "/login" and request.method == "POST":
+            if path in {"/login", "/register"} and request.method == "POST":
                 now = time.monotonic()
                 # Bound memory as well as per-client password hashing work.
                 for key in list(login_attempts):
@@ -321,12 +322,13 @@ def create_app(
     def render_login(
         request: Request, *, error: str = "", status: int = 200, profile: str = ""
     ) -> Response:
-        setup = not auth.configured()
+        setup = not auth.configured() or (settings.public_demo and request.url.path == "/register")
         return templates.TemplateResponse(
             "login.html",
             {
                 "request": request,
                 "setup": setup,
+                "public_demo": settings.public_demo,
                 "error": error,
                 "profile": profile,
                 "min_password_length": MIN_PASSWORD_LENGTH,
@@ -352,6 +354,15 @@ def create_app(
             return RedirectResponse("/", status_code=303)
         return render_login(request)
 
+    @app.get("/register", response_class=HTMLResponse)
+    async def register_page(request: Request) -> Response:
+        if auth.profile_for(request.cookies.get(SESSION_COOKIE, "")) is not None:
+            return RedirectResponse("/", status_code=303)
+        if not settings.public_demo and auth.configured():
+            return render_login(request, error="Локальный профиль уже создан. Войдите с паролем.")
+        return render_login(request)
+
+    @app.post("/register", response_class=HTMLResponse)
     @app.post("/login", response_class=HTMLResponse)
     async def login(
         request: Request,
@@ -361,6 +372,7 @@ def create_app(
         setup: bool = Form(default=False),
     ) -> Response:
         check_origin(request)
+        setup = setup or request.url.path == "/register"
         profile = profile.strip()
         if not 2 <= len(profile) <= 40 or not profile.isprintable():
             return render_login(request, error="Введите имя от 2 до 40 символов.", status=422)
@@ -373,16 +385,16 @@ def create_app(
             )
 
         async with password_lock:
-            if setup and settings.public_demo:
+            if setup and settings.public_demo and request.url.path != "/register":
                 raise ApiError("setup_disabled", "Тестовый профиль уже настроен.", 403)
             if setup:
-                if (
+                if not settings.public_demo and (
                     request.url.hostname not in {"127.0.0.1", "localhost", "::1"}
                     or request.client is None
                     or request.client.host not in {"127.0.0.1", "::1"}
                 ):
                     raise ApiError("setup_local_only", "Откройте bypass через localhost.", 403)
-                if auth.configured():
+                if not settings.public_demo and auth.configured():
                     return render_login(
                         request, error="Профиль уже создан. Войдите с паролем.", status=409
                     )
@@ -390,10 +402,14 @@ def create_app(
                     return render_login(
                         request, error="Пароли не совпадают.", status=422, profile=profile
                     )
-                token = await run_in_threadpool(auth.create_account, profile, password)
+                register = auth.register_account if settings.public_demo else auth.create_account
+                token = await run_in_threadpool(register, profile, password)
                 if token is None:
                     return render_login(
-                        request, error="Профиль уже создан. Войдите с паролем.", status=409
+                        request,
+                        error="Имя занято или достигнут лимит профилей. Попробуйте другое имя.",
+                        status=409,
+                        profile=profile,
                     )
             else:
                 token = await run_in_threadpool(auth.sign_in, profile, password)
@@ -425,6 +441,13 @@ def create_app(
     @app.get("/api/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/api/version")
+    async def version() -> dict[str, str]:
+        return {
+            "commit": os.environ.get("RENDER_GIT_COMMIT")
+            or os.environ.get("BYPASS_RELEASE", "local")
+        }
 
     @private.post("/api/cert/validate")
     async def cert_validate(
@@ -564,7 +587,10 @@ def create_app(
     @private.get("/api/deploy/stream/{job_id}")
     async def deploy_stream(job_id: str, request: Request) -> EventSourceResponse:
         job = ctx.jobs.get(job_id)
-        if job is None:
+        if job is None or (
+            settings.public_demo
+            and job.owner != auth.profile_for(request.cookies.get(SESSION_COOKIE, ""))
+        ):
             raise ApiError("job_not_found", f"job {job_id} not found", 404)
 
         try:
@@ -588,7 +614,7 @@ def create_app(
         return EventSourceResponse(events())
 
     @private.post("/api/deploy/demo", status_code=202)
-    async def deploy_demo(payload: str = Form(...)) -> dict[str, str]:
+    async def deploy_demo(request: Request, payload: str = Form(...)) -> dict[str, str]:
         if settings.public_demo:
             if any(not job.done.is_set() for job in ctx.jobs.values()):
                 raise ApiError(
@@ -606,7 +632,9 @@ def create_app(
             raise ApiError("molecule_not_found", "Install Molecule to run the demo deployment", 503)
 
         job_id = uuid.uuid4().hex
-        job = DeployJob(job_id=job_id)
+        job = DeployJob(
+            job_id=job_id, owner=auth.profile_for(request.cookies.get(SESSION_COOKIE, "")) or ""
+        )
         ctx.jobs[job_id] = job
         job.demo_task = asyncio.create_task(
             _run_demo(job, req, molecule, ctx.settings.ansible_timeout),
@@ -615,9 +643,12 @@ def create_app(
         return {"job_id": job_id, "status": "pending"}
 
     @private.post("/api/deploy/cancel/{job_id}")
-    async def deploy_cancel(job_id: str) -> dict[str, str]:
+    async def deploy_cancel(job_id: str, request: Request) -> dict[str, str]:
         job = ctx.jobs.get(job_id)
-        if job is None:
+        if job is None or (
+            settings.public_demo
+            and job.owner != auth.profile_for(request.cookies.get(SESSION_COOKIE, ""))
+        ):
             raise ApiError("job_not_found", f"job {job_id} not found", 404)
 
         if job.demo_task is not None:

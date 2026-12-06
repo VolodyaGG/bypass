@@ -13,7 +13,7 @@
 <body class="login-page">
     <header class="login-masthead">
         <span class="bypass-wordmark"><img src="/static/favicon.svg?v=3" width="32" height="32" alt="">bypass</span>
-        <span class="local-indicator"><span></span> Локальный режим</span>
+        <span class="local-indicator"><span></span> {{ 'Публичное демо' if public_demo else 'Локальный режим' }}</span>
     </header>
     <main class="login-layout">
         <section class="login-intro" aria-labelledby="login-brand">
@@ -41,8 +41,8 @@
         <section class="card login-card" aria-labelledby="login-title">
             <div class="card-body">
                 <h2 id="login-title">{{ 'Создайте профиль' if setup else 'Вход в bypass' }}</h2>
-                <p>{{ 'Один профиль для управления bypass на этом компьютере.' if setup else 'Введите имя профиля и пароль.' }}</p>
-                <form method="post" action="/login">
+                <p>{{ ('Создайте имя и пароль для своего демо.' if public_demo else 'Один профиль для управления bypass на этом компьютере.') if setup else 'Введите имя профиля и пароль.' }}</p>
+                <form method="post" action="{{ '/register' if setup and public_demo else '/login' }}">
                     {% if setup %}<input type="hidden" name="setup" value="true">{% endif %}
                     <div class="form-group">
                         <label for="profile">{{ icon('user') }} Имя профиля</label>
@@ -75,6 +75,10 @@
                     {% if error %}<p class="alert alert-danger" id="login-error" role="alert">{{ error }}</p>{% endif %}
                     <button class="btn btn-primary btn-block" type="submit">{{ 'Создать профиль' if setup else 'Войти' }} {{ icon('arrow-up-right') }}</button>
                 </form>
+                {% if public_demo %}
+                <a class="btn btn-outline-secondary btn-block mt-3" href="{{ '/login' if setup else '/register' }}">{{ 'Уже есть профиль? Войти' if setup else 'Зарегистрироваться' }}</a>
+                <p class="mt-3"><small>Учебное демо на бесплатном хостинге. Профили могут удалиться после перезапуска сервиса. Используйте отдельный тестовый пароль.</small></p>
+                {% endif %}
             </div>
         </section>
     </main>
