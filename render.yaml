@@ -23,3 +23,5 @@ services:
         sync: false
       - key: VPNFORGE_REQUIRE_DATABASE
         value: "true"
+      - key: SSL_CERT_FILE
+        value: /etc/ssl/certs/ca-certificates.crt
