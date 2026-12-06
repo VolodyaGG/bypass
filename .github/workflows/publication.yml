@@ -133,7 +133,7 @@ jobs:
     timeout-minutes: 30
     concurrency: bypass-production
     env:
-      RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+      RENDER_SERVICE_ID: srv-dc4qc62jnfac73b9nve0
       BYPASS_URL: https://bypass-demo.onrender.com
     steps:
       - uses: actions/checkout@v4
@@ -141,6 +141,8 @@ jobs:
         with:
           python-version: '3.12'
       - name: Deploy and wait for checked commit
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
         run: python scripts/deploy_render.py
       - name: Install browser test dependencies
         run: |

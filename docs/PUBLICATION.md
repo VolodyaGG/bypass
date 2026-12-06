@@ -53,7 +53,7 @@ Workflow `.github/workflows/publication.yml` выполняет:
    профилей, ошибка пустого адреса, запрет реального деплоя, настоящий Molecule,
    SSE, обновление страницы, выход и повторный вход.
 5. Публикацию проверенного образа в GHCR с тегом SHA (кроме pull request).
-6. При `RENDER_ENABLED=true` вызов deploy hook для **этого же SHA**, ожидание
+6. При `RENDER_ENABLED=true` вызов Render API для **этого же SHA**, ожидание
    соответствующего `/api/version`, затем тот же браузерный smoke по HTTPS.
 
 Успех tests/image без успешного render-job подтверждает только сборку,
@@ -61,8 +61,9 @@ Workflow `.github/workflows/publication.yml` выполняет:
 
 Для подключения Render к workflow:
 
-- В Settings сервиса скопируйте Deploy Hook в GitHub Repository Secret
-  `RENDER_DEPLOY_HOOK_URL`. Этот URL даёт право запуска деплоя; не публикуйте его.
+- Сохраните Render API key в GitHub Repository Secret `RENDER_API_KEY`.
+  Используйте ключ с минимальными правами на сервис; не публикуйте его.
+  Workflow передаёт ключ только шагу деплоя, браузерный smoke его не получает.
 - Создайте Repository Variable `RENDER_ENABLED=true`.
 - Отключите собственный Auto-Deploy в Render, чтобы публикацию запускал только CI.
 - Для сервиса используйте `render.yaml`: Docker, Free, порт 8000,

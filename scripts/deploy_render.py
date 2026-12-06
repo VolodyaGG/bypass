@@ -1,36 +1,57 @@
-"""Deploy the checked SHA through a secret Render hook, then verify its version."""
+"""Deploy the checked SHA through Render's API and verify the HTTPS release."""
 
 import json
 import os
 import re
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 
 sha = os.environ["GITHUB_SHA"]
 assert re.fullmatch(r"[a-f0-9]{40}", sha)
-hook = os.environ["RENDER_DEPLOY_HOOK_URL"]
-assert hook.startswith("https://api.render.com/deploy/")
+service = os.environ["RENDER_SERVICE_ID"]
+assert re.fullmatch(r"srv-[a-z0-9]{20}", service)
 base = os.environ["BYPASS_URL"].rstrip("/")
 assert base.startswith("https://")
-separator = "&" if "?" in hook else "?"
+api_url = "https://api.render.com/v1/services/" + service
+
+
+def api(path, body=None):
+    request = urllib.request.Request(
+        api_url + path,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={
+            "Authorization": "Bearer " + os.environ["RENDER_API_KEY"],
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
 try:
-    with urllib.request.urlopen(
-        hook + separator + urllib.parse.urlencode({"ref": sha}), timeout=30
-    ):
-        pass
-except Exception:
-    # Never include the secret deploy hook in tracebacks or Actions logs.
+    deploy = api("/deploys", {"commitId": sha, "clearCache": "do_not_clear"})
+except (urllib.error.URLError, TimeoutError, ValueError):
     raise SystemExit("Render rejected the deployment request") from None
-print("Render accepted release " + sha, flush=True)
+print("Render accepted release " + sha + ": " + deploy["id"], flush=True)
 deadline = time.monotonic() + 1200
 while time.monotonic() < deadline:
     try:
-        with urllib.request.urlopen(base + "/api/version", timeout=20) as response:
-            if json.load(response).get("commit") == sha:
-                print("HTTPS is serving the checked release", flush=True)
-                break
+        status = api("/deploys/" + deploy["id"])["status"]
+        if status in {
+            "build_failed",
+            "update_failed",
+            "pre_deploy_failed",
+            "canceled",
+            "deactivated",
+        }:
+            raise SystemExit("Render deployment failed: " + status)
+        if status == "live":
+            with urllib.request.urlopen(base + "/api/version", timeout=20) as response:
+                if json.load(response).get("commit") == sha:
+                    print("HTTPS is serving the checked release", flush=True)
+                    break
     except (urllib.error.URLError, TimeoutError, ValueError):
         pass
     time.sleep(10)
