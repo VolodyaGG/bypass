@@ -17,3 +17,9 @@ services:
         generateValue: true
       - key: VPNFORGE_ANSIBLE_TIMEOUT
         value: "300"
+      - key: VPNFORGE_DATABASE_URL
+        sync: false
+      - key: VPNFORGE_DATABASE_URL_UNPOOLED
+        sync: false
+      - key: VPNFORGE_REQUIRE_DATABASE
+        value: "true"

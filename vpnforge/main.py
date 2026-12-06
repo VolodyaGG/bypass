@@ -77,6 +77,7 @@ from vpnforge.models import (
     normalize_acme_domain,
 )
 from vpnforge.openflux_manager import OpenFluxError, build_client_command, parse_session_b64
+from vpnforge.postgres_auth import AuthDatabaseUnavailable, PostgresAuth
 from vpnforge.secrets_store import SecretsError, SecretsInvalid, SecretsNotFound, SecretsStore
 
 logger = logging.getLogger("vpnforge")
@@ -204,6 +205,12 @@ def create_app(
     async def _validation_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
         return _error_body("validation_error", str(exc.errors()), 422)
 
+    @app.exception_handler(AuthDatabaseUnavailable)
+    async def _auth_unavailable(_request: Request, _exc: AuthDatabaseUnavailable) -> JSONResponse:
+        return _error_body(
+            "auth_database_unavailable", "База профилей временно недоступна. Повторите позже.", 503
+        )
+
     @app.exception_handler(SecretsNotFound)
     async def _secrets_nf(_request: Request, exc: SecretsNotFound) -> JSONResponse:
         return _error_body("secrets_not_found", str(exc), 404)
@@ -248,7 +255,14 @@ def create_app(
     async def _of_err(_request: Request, exc: OpenFluxError) -> JSONResponse:
         return _error_body("openflux_error", str(exc), 400)
 
-    auth = LocalAuth(settings.data_dir / "auth")
+    database_url = settings.database_url.get_secret_value()
+    if settings.require_database and not database_url:
+        raise ValueError("A persistent authentication DATABASE_URL is required")
+    auth = (
+        PostgresAuth(database_url, migration_url=settings.database_url_unpooled.get_secret_value())
+        if database_url
+        else LocalAuth(settings.data_dir / "auth")
+    )
     password_lock = asyncio.Lock()
     login_attempts: dict[str, list[float]] = {}
     if settings.public_demo:
@@ -311,24 +325,30 @@ def create_app(
         ):
             raise ApiError("cross_origin", "Запрос с другого сайта отклонён.", 403)
 
-    def require_session(request: Request) -> None:
+    async def require_session(request: Request) -> None:
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             check_origin(request)
-        if auth.profile_for(request.cookies.get(SESSION_COOKIE, "")) is None:
+        request.state.profile = await run_in_threadpool(
+            auth.profile_for, request.cookies.get(SESSION_COOKIE, "")
+        )
+        if request.state.profile is None:
             raise ApiError("auth_required", "Войдите в bypass.", 401)
 
     private = APIRouter(dependencies=[Depends(require_session)])
 
-    def render_login(
+    async def render_login(
         request: Request, *, error: str = "", status: int = 200, profile: str = ""
     ) -> Response:
-        setup = not auth.configured() or (settings.public_demo and request.url.path == "/register")
+        setup = not await run_in_threadpool(auth.configured) or (
+            settings.public_demo and request.url.path == "/register"
+        )
         return templates.TemplateResponse(
             "login.html",
             {
                 "request": request,
                 "setup": setup,
                 "public_demo": settings.public_demo,
+                "persistent_auth": bool(database_url),
                 "error": error,
                 "profile": profile,
                 "min_password_length": MIN_PASSWORD_LENGTH,
@@ -339,7 +359,7 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request) -> Response:
-        profile = auth.profile_for(request.cookies.get(SESSION_COOKIE, ""))
+        profile = await run_in_threadpool(auth.profile_for, request.cookies.get(SESSION_COOKIE, ""))
         if profile is None:
             return RedirectResponse("/login", status_code=303)
         return templates.TemplateResponse(
@@ -350,17 +370,25 @@ def create_app(
 
     @app.get("/login", response_class=HTMLResponse)
     async def login_page(request: Request) -> Response:
-        if auth.profile_for(request.cookies.get(SESSION_COOKIE, "")) is not None:
+        if (
+            await run_in_threadpool(auth.profile_for, request.cookies.get(SESSION_COOKIE, ""))
+            is not None
+        ):
             return RedirectResponse("/", status_code=303)
-        return render_login(request)
+        return await render_login(request)
 
     @app.get("/register", response_class=HTMLResponse)
     async def register_page(request: Request) -> Response:
-        if auth.profile_for(request.cookies.get(SESSION_COOKIE, "")) is not None:
+        if (
+            await run_in_threadpool(auth.profile_for, request.cookies.get(SESSION_COOKIE, ""))
+            is not None
+        ):
             return RedirectResponse("/", status_code=303)
-        if not settings.public_demo and auth.configured():
-            return render_login(request, error="Локальный профиль уже создан. Войдите с паролем.")
-        return render_login(request)
+        if not settings.public_demo and await run_in_threadpool(auth.configured):
+            return await render_login(
+                request, error="Локальный профиль уже создан. Войдите с паролем."
+            )
+        return await render_login(request)
 
     @app.post("/register", response_class=HTMLResponse)
     @app.post("/login", response_class=HTMLResponse)
@@ -375,9 +403,9 @@ def create_app(
         setup = setup or request.url.path == "/register"
         profile = profile.strip()
         if not 2 <= len(profile) <= 40 or not profile.isprintable():
-            return render_login(request, error="Введите имя от 2 до 40 символов.", status=422)
+            return await render_login(request, error="Введите имя от 2 до 40 символов.", status=422)
         if not MIN_PASSWORD_LENGTH <= len(password) <= 128:
-            return render_login(
+            return await render_login(
                 request,
                 error=f"Введите пароль от {MIN_PASSWORD_LENGTH} до 128 символов.",
                 status=422,
@@ -394,18 +422,18 @@ def create_app(
                     or request.client.host not in {"127.0.0.1", "::1"}
                 ):
                     raise ApiError("setup_local_only", "Откройте bypass через localhost.", 403)
-                if not settings.public_demo and auth.configured():
-                    return render_login(
+                if not settings.public_demo and await run_in_threadpool(auth.configured):
+                    return await render_login(
                         request, error="Профиль уже создан. Войдите с паролем.", status=409
                     )
                 if password != confirmation:
-                    return render_login(
+                    return await render_login(
                         request, error="Пароли не совпадают.", status=422, profile=profile
                     )
                 register = auth.register_account if settings.public_demo else auth.create_account
                 token = await run_in_threadpool(register, profile, password)
                 if token is None:
-                    return render_login(
+                    return await render_login(
                         request,
                         error="Имя занято или достигнут лимит профилей. Попробуйте другое имя.",
                         status=409,
@@ -414,11 +442,11 @@ def create_app(
             else:
                 token = await run_in_threadpool(auth.sign_in, profile, password)
                 if token is None:
-                    return render_login(
+                    return await render_login(
                         request, error="Неверное имя или пароль.", status=401, profile=profile
                     )
 
-        auth.sign_out(request.cookies.get(SESSION_COOKIE, ""))
+        await run_in_threadpool(auth.sign_out, request.cookies.get(SESSION_COOKIE, ""))
         response = RedirectResponse("/", status_code=303)
         response.set_cookie(
             SESSION_COOKIE,
@@ -433,7 +461,7 @@ def create_app(
     @app.post("/logout")
     async def logout(request: Request) -> Response:
         check_origin(request)
-        auth.sign_out(request.cookies.get(SESSION_COOKIE, ""))
+        await run_in_threadpool(auth.sign_out, request.cookies.get(SESSION_COOKIE, ""))
         response = RedirectResponse("/login", status_code=303)
         response.delete_cookie(SESSION_COOKIE)
         return response
@@ -587,10 +615,7 @@ def create_app(
     @private.get("/api/deploy/stream/{job_id}")
     async def deploy_stream(job_id: str, request: Request) -> EventSourceResponse:
         job = ctx.jobs.get(job_id)
-        if job is None or (
-            settings.public_demo
-            and job.owner != auth.profile_for(request.cookies.get(SESSION_COOKIE, ""))
-        ):
+        if job is None or (settings.public_demo and job.owner != request.state.profile):
             raise ApiError("job_not_found", f"job {job_id} not found", 404)
 
         try:
@@ -632,9 +657,7 @@ def create_app(
             raise ApiError("molecule_not_found", "Install Molecule to run the demo deployment", 503)
 
         job_id = uuid.uuid4().hex
-        job = DeployJob(
-            job_id=job_id, owner=auth.profile_for(request.cookies.get(SESSION_COOKIE, "")) or ""
-        )
+        job = DeployJob(job_id=job_id, owner=request.state.profile)
         ctx.jobs[job_id] = job
         job.demo_task = asyncio.create_task(
             _run_demo(job, req, molecule, ctx.settings.ansible_timeout),
@@ -645,10 +668,7 @@ def create_app(
     @private.post("/api/deploy/cancel/{job_id}")
     async def deploy_cancel(job_id: str, request: Request) -> dict[str, str]:
         job = ctx.jobs.get(job_id)
-        if job is None or (
-            settings.public_demo
-            and job.owner != auth.profile_for(request.cookies.get(SESSION_COOKIE, ""))
-        ):
+        if job is None or (settings.public_demo and job.owner != request.state.profile):
             raise ApiError("job_not_found", f"job {job_id} not found", 404)
 
         if job.demo_task is not None:
