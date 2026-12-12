@@ -550,7 +550,7 @@ function updateDeployControls() {
     document.getElementById('demo-fill-btn').classList.toggle('hidden', !demo);
     document.getElementById('demo-fill-btn').disabled = running;
     const cancel = document.getElementById('cancel-deploy-btn');
-    cancel.classList.toggle('hidden', !demo);
+    cancel.classList.remove('hidden');
     cancel.disabled = !running || !state.deploy.jobId;
     const hasLogs = state.deploy.logs.length > 0;
     document.getElementById('copy-log-btn').disabled = !hasLogs;

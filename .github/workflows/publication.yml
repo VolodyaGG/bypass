@@ -11,6 +11,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   tests:
+    timeout-minutes: 12
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -36,7 +37,7 @@ jobs:
       - run: pip install poetry==2.2.1
       - run: poetry install --with demo --no-interaction
       - run: poetry check --lock
-      - run: poetry run pytest -q --disable-warnings
+      - run: poetry run pytest -q --disable-warnings -o faulthandler_timeout=90
   security:
     runs-on: ubuntu-24.04
     steps:
