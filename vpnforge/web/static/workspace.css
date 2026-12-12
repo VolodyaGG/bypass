@@ -795,7 +795,7 @@ body {
     .workspace-mode button .ui-icon { display: none; }
 }
 
-.ssh-trust-dialog { position: fixed; inset: 0; margin: auto; padding: 0; color: var(--text-main, #e5e7eb); width: calc(100% - 32px); max-width: 520px; max-height: 85vh; overflow-y: auto; }
+.ssh-trust-dialog { position: fixed; inset: 0; margin: auto; padding: 0; color: var(--text); width: calc(100% - 32px); max-width: 520px; max-height: 85vh; overflow-y: auto; }
 .ssh-trust-dialog:not([open]) { display: none; }
 .ssh-trust-dialog::backdrop { background: rgba(10, 14, 26, .8); backdrop-filter: blur(4px); }
 .ssh-trust-dialog h2 { font-size: 18px; margin: 0; }

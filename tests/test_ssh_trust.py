@@ -142,7 +142,7 @@ async def test_scanner_waits_for_complete_streamed_key(monkeypatch):
 
     async def spawn(*args, **kwargs):
         process.stdout.feed_data(line[:30].encode())
-        asyncio.create_task(finish_output())
+        process.output_task = asyncio.create_task(finish_output())
         return process
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
