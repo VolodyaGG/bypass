@@ -26,7 +26,8 @@ def api(path, body=None):
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
+    # Request URL uses the fixed HTTPS Render API above.
+    with urllib.request.urlopen(request, timeout=30) as response:  # nosec B310
         return json.load(response)
 
 
@@ -48,7 +49,8 @@ while time.monotonic() < deadline:
         }:
             raise SystemExit("Render deployment failed: " + status)
         if status == "live":
-            with urllib.request.urlopen(base + "/api/version", timeout=20) as response:
+            # Public base URL is required to use HTTPS above.
+            with urllib.request.urlopen(base + "/api/version", timeout=20) as response:  # nosec B310
                 if json.load(response).get("commit") == sha:
                     print("HTTPS is serving the checked release", flush=True)
                     break
