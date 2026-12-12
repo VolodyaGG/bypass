@@ -326,3 +326,47 @@ async def test_host_key_confirmation_is_signed_and_account_scoped(
 
         monkeypatch.setattr(app.state.ctx.platform.cipher, "decrypt", expired)
         assert (await alice.post("/api/ssh/confirm", json=proof)).status_code == 422
+
+
+async def test_job_finishing_during_flush_persists_its_final_status(tmp_path: Path) -> None:
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+
+    from vpnforge.ansible_runner import AnsibleRunner
+    from vpnforge.main import AppContext, DeployJob, _managed_job
+    from vpnforge.secrets_store import SecretsStore
+
+    loop = asyncio.get_running_loop()
+    finish_now = asyncio.Event()
+    runner_finished = threading.Event()
+    writes = []
+
+    class Persistence:
+        def flush(self, owner, job_id, worker, status, events, error):
+            writes.append((status, list(events)))
+            if len(writes) == 1:
+                loop.call_soon_threadsafe(finish_now.set)
+                assert runner_finished.wait(timeout=5)
+
+    store = SecretsStore(tmp_path)
+    ctx = AppContext(
+        Settings(data_dir=tmp_path),
+        store,
+        SimpleNamespace(),
+        AnsibleRunner(tmp_path),
+        lambda _: None,
+    )
+    ctx.platform = Persistence()  # type: ignore[assignment]
+    job = DeployJob("race", owner="Alice")
+
+    async def runner():
+        job.status = "running"
+        job.emit("log", "Started")
+        await finish_now.wait()
+        job.finish("success")
+        runner_finished.set()
+
+    await _managed_job(ctx, job, runner)
+    assert [status for status, _ in writes] == ["running", "success"]
+    assert writes[-1][1][-1]["event"] == "done"

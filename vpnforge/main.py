@@ -1055,11 +1055,20 @@ async def _managed_job(
             if task.done():
                 await task
             events = list(job.history[cursor:])
+            persisted_status = job.status
             await run_in_threadpool(
-                platform.flush, job.owner, job.job_id, ctx.worker, job.status, events, job.error
+                platform.flush,
+                job.owner,
+                job.job_id,
+                ctx.worker,
+                persisted_status,
+                events,
+                job.error,
             )
             cursor += len(events)
-            if task.done():
+            # The runner can finish while the database write is in flight.
+            # Flush its terminal status and final event before releasing the worker.
+            if task.done() and persisted_status in TERMINAL and cursor == len(job.history):
                 break
     except asyncio.CancelledError:
         task.cancel()
