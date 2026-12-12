@@ -595,6 +595,29 @@ function clearTerminal() {
     document.getElementById('log-container').innerHTML = '';
 }
 
+async function ensureSshTrust(target) {
+    const result = await api('/api/ssh/inspect', {method: 'POST', body: target});
+    if (!result.needs_confirmation) return true;
+    const dialog = document.getElementById('ssh-trust-dialog');
+    document.getElementById('ssh-trust-title').textContent = result.changed
+        ? 'Ключ сервера изменился' : 'Первое подключение к серверу';
+    document.getElementById('ssh-trust-description').textContent = result.changed
+        ? 'Это может быть переустановка VPS или подмена сервера. Подтвердите новый ключ только если доверяете этому изменению.'
+        : 'Подтвердите доверие серверу. Мы сохраним его ключ в вашем аккаунте — при следующих подключениях это окно не понадобится.';
+    document.getElementById('ssh-trust-address').textContent = `${target.ip}:${target.ssh_port}`;
+    document.getElementById('ssh-trust-fingerprint').textContent = result.fingerprint;
+    document.getElementById('ssh-trust-previous').textContent = result.previous_fingerprint
+        ? `Предыдущий: ${result.previous_fingerprint}` : '';
+    dialog.returnValue = 'cancel';
+    const accepted = await new Promise(resolve => {
+        dialog.addEventListener('close', () => resolve(dialog.returnValue === 'trust'), {once: true});
+        dialog.showModal();
+    });
+    if (!accepted) return false;
+    await api('/api/ssh/confirm', {method: 'POST', body: {...target, token: result.token}});
+    return true;
+}
+
 // Both modes use the same controls and event stream.
 async function startDeployment() {
     if (state.deploy.running) return;
@@ -622,6 +645,17 @@ async function startDeployment() {
     if (!demo && state.protocols.openflux && !state.openflux.transport) {
         showFormError('Выберите транспорт OpenFlux.', 'transport-cups');
         return;
+    }
+    if (hosted && !demo) {
+        const key = document.getElementById('vps-keyfile').files[0];
+        if (state.vps.auth === 'key' && !key) {
+            showFormError('Выберите файл SSH-ключа.', 'vps-keyfile');
+            return;
+        }
+        if (state.vps.auth === 'password' && !state.vps.password) {
+            showFormError('Введите SSH-пароль.', 'vps-password');
+            return;
+        }
     }
     const domain = state.dns.domain.trim() || null;
     if (!demo && state.protocols.hysteria2 && !domain) {
@@ -692,7 +726,7 @@ async function startDeployment() {
         if (hosted && !demo) {
             const key = document.getElementById('vps-keyfile').files[0];
             if (state.vps.auth === 'key' && key) formData.append('ssh_key', key);
-            formData.append('known_hosts', document.getElementById('vps-known-hosts').value.trim());
+
         }
         
         // Add certificate files if Hysteria 2 is enabled
@@ -714,6 +748,13 @@ async function startDeployment() {
         updateDeployControls();
         focusJournal();
 
+        if (hosted && !demo) {
+            addLogLine('Проверяем SSH-ключ сервера…');
+            if (!await ensureSshTrust({ip, ssh_port: Number(deployRequest.ssh_port)})) {
+                completeDeployment('cancelled');
+                return;
+            }
+        }
         const path = demo ? '/api/deploy/demo' : '/api/deploy';
         const response = await api(path, { method: 'POST', form: formData });
         state.deploy.jobId = response.job_id;

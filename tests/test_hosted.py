@@ -254,3 +254,75 @@ def test_hosted_runner_excludes_cloud_credentials(
     assert not {"DATABASE_URL", "RENDER_API_KEY", "VPNFORGE_SECRETS_ENCRYPTION_KEY"} & env.keys()
     assert env["ANSIBLE_FORKS"] == "1"
     assert env["ANSIBLE_HOST_KEY_CHECKING"] == "True"
+
+
+def test_saved_host_keys_are_owned_port_scoped_and_compare_on_change(
+    platform: PlatformStore,
+) -> None:
+    from vpnforge.ssh_trust import HostKeyConflict
+
+    first, replacement = host_key(), host_key()
+    assert platform.host_key("Alice", "1.2.3.4", 22) is None
+    platform.trust_host_key("Alice", "1.2.3.4", 22, first, None)
+    assert platform.host_key("alice", "1.2.3.4", 22) == first
+    assert platform.host_key("Bob", "1.2.3.4", 22) is None
+    assert platform.host_key("Alice", "1.2.3.4", 2222) is None
+    with pytest.raises(HostKeyConflict):
+        platform.trust_host_key("Alice", "1.2.3.4", 22, replacement, None)
+    platform.trust_host_key("Alice", "1.2.3.4", 22, replacement, first)
+    assert platform.host_key("Alice", "1.2.3.4", 22) == replacement
+
+
+async def test_host_key_confirmation_is_signed_and_account_scoped(
+    platform: PlatformStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cryptography.fernet import InvalidToken
+
+    from vpnforge import ssh_trust
+
+    settings = Settings(
+        data_dir=tmp_path,
+        hosted=True,
+        public_host="hosted.test",
+        database_url=os.environ["BYPASS_TEST_DATABASE_URL"],
+        secrets_encryption_key=Fernet.generate_key().decode(),
+    )
+    app = create_app(settings=settings)
+    current = [host_key()]
+
+    async def scan(ip, port):
+        assert ip == "1.2.3.4" and port == 22
+        return current[0]
+
+    monkeypatch.setattr(ssh_trust, "scan_host_key", scan)
+    async with (
+        AsyncClient(transport=ASGITransport(app=app), base_url="https://hosted.test") as alice,
+        AsyncClient(transport=ASGITransport(app=app), base_url="https://hosted.test") as bob,
+    ):
+        await alice.post("/login", data={"profile": "Alice", "password": "alice-test-password"})
+        await bob.post("/login", data={"profile": "Bob", "password": "bob-test-password"})
+        target = {"ip": "1.2.3.4", "ssh_port": 22}
+        first = (await alice.post("/api/ssh/inspect", json=target)).json()
+        assert first["needs_confirmation"] and not first["changed"]
+        assert app.state.ctx.platform.host_key("Alice", "1.2.3.4", 22) is None
+        proof = {**target, "token": first["token"]}
+        assert (await bob.post("/api/ssh/confirm", json=proof)).status_code == 422
+        assert (await alice.post("/api/ssh/confirm", json=proof)).status_code == 200
+        again = (await alice.post("/api/ssh/inspect", json=target)).json()
+        assert not again["needs_confirmation"]
+        current[0] = host_key()
+        changed = (await alice.post("/api/ssh/inspect", json=target)).json()
+        assert changed["changed"] and changed["needs_confirmation"]
+        assert changed["previous_fingerprint"] == first["fingerprint"]
+        assert (await alice.post("/api/ssh/confirm", json=proof)).status_code == 409
+        assert (
+            await alice.post("/api/ssh/confirm", json={**target, "token": changed["token"]})
+        ).status_code == 200
+        invalid = {**target, "token": "forged-proof"}
+        assert (await alice.post("/api/ssh/confirm", json=invalid)).status_code == 422
+
+        def expired(*args, **kwargs):
+            raise InvalidToken
+
+        monkeypatch.setattr(app.state.ctx.platform.cipher, "decrypt", expired)
+        assert (await alice.post("/api/ssh/confirm", json=proof)).status_code == 422

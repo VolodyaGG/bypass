@@ -7,7 +7,7 @@
     <title>bypass v0.1.0</title>
     <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
     <link rel="stylesheet" href="/static/style.css?v=3">
-    <link rel="stylesheet" href="/static/workspace.css?v=9">
+    <link rel="stylesheet" href="/static/workspace.css?v=10">
     <link rel="icon" href="/static/favicon.svg?v=3" type="image/svg+xml">
 </head>
 <body class="bg-base text-text antialiased">
@@ -132,13 +132,7 @@
                                             <input {% if hosted %}hidden{% endif %} type="text" id="vps-keypath" data-field="vps.keyPath" placeholder="~/.ssh/id_ed25519" class="input-field">
                                         </div>
                                     </div>
-                                    {% if hosted %}
-                                    <div class="input-group" data-real-only>
-                                        <label class="input-label" for="vps-known-hosts">SSH host key (known_hosts)</label>
-                                        <textarea id="vps-known-hosts" class="input-field" rows="3" placeholder="203.0.113.1 ssh-ed25519 AAAA…"></textarea>
-                                        <p class="workspace-hint">Сверьте ключ сервера через консоль провайдера. Для другого порта: [IP]:порт.</p>
-                                    </div>
-                                    {% endif %}
+                                    {% if hosted %}<p class="workspace-hint">Ключ сервера проверяется автоматически и сохраняется после первого подтверждения.</p>{% endif %}
                                     <div class="input-group hidden" id="password-group">
                                         <label class="input-label" for="vps-password">Password</label>
                                         <div class="input-wrapper">
@@ -642,9 +636,28 @@
         </div>
     </div>
 
+    {% if hosted %}
+    <dialog id="ssh-trust-dialog" class="modal-content ssh-trust-dialog" aria-labelledby="ssh-trust-title" aria-describedby="ssh-trust-description">
+        <form method="dialog">
+            <div class="modal-header"><h2 id="ssh-trust-title">Доверять серверу?</h2></div>
+            <div class="modal-body">
+                <p id="ssh-trust-description"></p>
+                <p><strong id="ssh-trust-address"></strong></p>
+                <code id="ssh-trust-fingerprint" class="ssh-fingerprint"></code>
+                <p id="ssh-trust-previous" class="workspace-hint"></p>
+                <p class="workspace-hint">Сверить отпечаток можно в консоли провайдера VPS. Пароль отправится после подтверждения.</p>
+            </div>
+            <div class="modal-footer">
+                <button class="secondary-btn" value="cancel" autofocus>Отмена</button>
+                <button id="ssh-trust-accept" class="primary-btn" value="trust">Доверять и продолжить</button>
+            </div>
+        </form>
+    </dialog>
+    {% endif %}
+
     <!-- Toast Container -->
     <div id="toast-container" class="toast-container" role="status" aria-live="polite"></div>
 
-    <script src="/static/app.js?v=9"></script>
+    <script src="/static/app.js?v=10"></script>
 </body>
 </html>

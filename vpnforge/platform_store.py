@@ -16,6 +16,7 @@ from vpnforge.hosted_security import reject_templates
 from vpnforge.models import Secrets
 from vpnforge.postgres_auth import PostgresAuth
 from vpnforge.secrets_store import SecretsInvalid, SecretsNotFound
+from vpnforge.ssh_trust import HostKeyConflict, validate_host_key
 
 ACTIVE = {"pending", "running"}
 TERMINAL = {"success", "failed", "cancelled", "interrupted"}
@@ -61,6 +62,53 @@ class PlatformStore:
 
     def scoped(self, owner: str, job_id: str | None = None) -> OwnedSecretsStore:
         return OwnedSecretsStore(self, owner, job_id)
+
+    def host_key(self, owner: str, ip: str, port: int) -> str | None:
+        with self.database._connect() as db:
+            row = db.execute(
+                "SELECT payload FROM bypass_ssh_hosts WHERE owner_id="
+                "(SELECT id FROM bypass_accounts WHERE profile_key=%s) AND ip=%s AND port=%s",
+                (owner.casefold(), ip, port),
+            ).fetchone()
+        if row is None:
+            return None
+        value = self.unseal(owner, f"ssh:{ip}:{port}", row[0])
+        return validate_host_key(ip, port, str(value))
+
+    def trust_host_key(
+        self,
+        owner: str,
+        ip: str,
+        port: int,
+        line: str,
+        previous: str | None,
+    ) -> None:
+        line = validate_host_key(ip, port, line)
+        with self.database._connect() as db:
+            db.execute("SELECT pg_advisory_xact_lock(738137049)")
+            row = db.execute(
+                "SELECT payload FROM bypass_ssh_hosts WHERE owner_id="
+                "(SELECT id FROM bypass_accounts WHERE profile_key=%s) AND ip=%s AND port=%s",
+                (owner.casefold(), ip, port),
+            ).fetchone()
+            current = self.unseal(owner, f"ssh:{ip}:{port}", row[0]) if row else None
+            if current != previous:
+                raise HostKeyConflict("Ключ уже изменился. Повторите проверку сервера.")
+            if row is None:
+                count = db.execute(
+                    "SELECT count(*), count(*) FILTER (WHERE owner_id="
+                    "(SELECT id FROM bypass_accounts WHERE profile_key=%s)) FROM bypass_ssh_hosts",
+                    (owner.casefold(),),
+                ).fetchone()
+                assert count is not None
+                if count[0] >= 5000 or count[1] >= 100:
+                    raise HostKeyConflict("Достигнут лимит сохранённых SSH-серверов.")
+            db.execute(
+                "INSERT INTO bypass_ssh_hosts (owner_id,ip,port,payload) "
+                "SELECT id,%s,%s,%s FROM bypass_accounts WHERE profile_key=%s "
+                "ON CONFLICT (owner_id,ip,port) DO UPDATE SET payload=EXCLUDED.payload",
+                (ip, port, self.seal(owner, f"ssh:{ip}:{port}", line), owner.casefold()),
+            )
 
     def subscription(self, token: str) -> tuple[Secrets, str] | None:
         if not 16 <= len(token) <= 256:

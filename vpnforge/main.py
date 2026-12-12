@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ParamSpec, TypeVar
 
+from cryptography.fernet import InvalidToken
 from fastapi import (
     APIRouter,
     Depends,
@@ -50,6 +51,7 @@ from vpnforge import (
     crypto_utils,
     demo_deploy,
     inventory_builder,
+    ssh_trust,
     sub_builder,
 )
 from vpnforge.ansible_runner import AnsibleError, AnsibleRunner
@@ -307,6 +309,8 @@ def create_app(
 
     password_lock = asyncio.Lock()
     login_attempts: dict[str, list[float]] = {}
+    host_checks: dict[str, list[float]] = {}
+    scan_slots = asyncio.Semaphore(2)
     if public_mode:
         settings.public_host = settings.public_host or os.environ.get(
             "RENDER_EXTERNAL_HOSTNAME", ""
@@ -626,6 +630,86 @@ def create_app(
     async def clients_rotate(body: ClientRotateRequest) -> list[Client]:
         return await storage_call(ctx.clients.rotate_all, body.ip)
 
+    @app.exception_handler(ssh_trust.HostKeyConflict)
+    async def host_key_conflict(_request: Request, exc: ssh_trust.HostKeyConflict) -> JSONResponse:
+        return _error_body("host_key_conflict", str(exc), 409)
+
+    @private.post("/api/ssh/inspect")
+    async def inspect_ssh(body: ssh_trust.HostTarget, request: Request) -> dict[str, Any]:
+        platform = ctx.platform
+        if platform is None:
+            raise ApiError("hosted_only", "SSH discovery is available in hosted mode", 400)
+        try:
+            body.ip = ssh_trust.public_target(body.ip)
+        except ValueError as exc:
+            raise ApiError("validation_error", str(exc), 422) from exc
+        now = time.monotonic()
+        for owner in list(host_checks):
+            host_checks[owner] = [t for t in host_checks[owner] if now - t < 60]
+            if not host_checks[owner]:
+                del host_checks[owner]
+        attempts = host_checks.setdefault(request.state.profile, [])
+        if len(attempts) >= 6 or len(host_checks) > 1000:
+            raise ApiError("rate_limited", "Повторите проверку SSH через минуту.", 429)
+        attempts.append(now)
+        try:
+            async with asyncio.timeout(12):
+                async with scan_slots:
+                    line = await ssh_trust.scan_host_key(body.ip, body.ssh_port)
+        except (ValueError, OSError, TimeoutError) as exc:
+            message = (
+                str(exc)
+                if isinstance(exc, ValueError)
+                else "Проверка SSH недоступна. Повторите позже."
+            )
+            raise ApiError("ssh_unavailable", message, 422) from None
+        previous = await run_in_threadpool(
+            platform.host_key, request.state.profile, body.ip, body.ssh_port
+        )
+        matches = previous == line
+        token = (
+            platform.seal(
+                request.state.profile,
+                f"ssh-proof:{body.ip}:{body.ssh_port}",
+                {"line": line, "previous": previous},
+            ).decode()
+            if not matches
+            else None
+        )
+        return {
+            "fingerprint": ssh_trust.fingerprint(line),
+            "needs_confirmation": not matches,
+            "changed": previous is not None and not matches,
+            "token": token,
+            "previous_fingerprint": ssh_trust.fingerprint(previous) if previous else None,
+        }
+
+    @private.post("/api/ssh/confirm")
+    async def confirm_ssh(body: ssh_trust.HostConfirmation, request: Request) -> dict[str, bool]:
+        platform = ctx.platform
+        if platform is None:
+            raise ApiError("hosted_only", "SSH discovery is available in hosted mode", 400)
+        try:
+            body.ip = ssh_trust.public_target(body.ip)
+            platform.cipher.decrypt(body.token.encode(), ttl=300)
+            proof = platform.unseal(
+                request.state.profile, f"ssh-proof:{body.ip}:{body.ssh_port}", body.token.encode()
+            )
+            line = ssh_trust.validate_host_key(body.ip, body.ssh_port, proof["line"])
+        except (InvalidToken, ValueError, SecretsInvalid, KeyError, TypeError):
+            raise ApiError(
+                "invalid_confirmation", "Подтверждение устарело. Повторите проверку SSH.", 422
+            ) from None
+        await run_in_threadpool(
+            platform.trust_host_key,
+            request.state.profile,
+            body.ip,
+            body.ssh_port,
+            line,
+            proof["previous"],
+        )
+        return {"ok": True}
+
     @private.post("/api/deploy")
     async def deploy_start(
         request: Request,
@@ -676,6 +760,15 @@ def create_app(
 
         key_bytes = await ssh_key.read(65537) if ssh_key is not None else None
         if settings.hosted:
+            assert ctx.platform is not None
+            try:
+                req.ip = ssh_trust.public_target(req.ip)
+            except ValueError as exc:
+                raise ApiError("validation_error", str(exc), 422) from exc
+            saved_host_key = await run_in_threadpool(
+                ctx.platform.host_key, request.state.profile, req.ip, req.ssh_port
+            )
+            known_hosts = saved_host_key or ""
             try:
                 validate_connection(req, key_bytes, known_hosts)
             except ValueError as exc:

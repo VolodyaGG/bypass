@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import ipaddress
 import re
 from typing import Any
 
 from cryptography.hazmat.primitives import serialization
 
 from vpnforge.models import DeployRequest
+from vpnforge.ssh_trust import public_target, validate_host_key
 
 
 def reject_templates(value: Any) -> None:
@@ -24,9 +24,7 @@ def reject_templates(value: Any) -> None:
 
 
 def validate_connection(req: DeployRequest, key: bytes | None, known_hosts: str) -> None:
-    address = ipaddress.ip_address(req.ip)
-    if not address.is_global or address.is_multicast or address.is_reserved:
-        raise ValueError("Укажите публичный IP вашего VPS")
+    public_target(req.ip)
     if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", req.ssh_user):
         raise ValueError("Invalid SSH user")
     if req.ssh_private_key_path:
@@ -44,15 +42,6 @@ def validate_connection(req: DeployRequest, key: bytes | None, known_hosts: str)
             raise ValueError("Нужен корректный SSH-ключ без парольной фразы") from exc
     elif not req.ssh_password:
         raise ValueError("Загрузите SSH-ключ или введите SSH-пароль")
-    # Pin a verified host key; never trust ssh-keyscan on first connection automatically.
-    expected = req.ip if req.ssh_port == 22 else f"[{req.ip}]:{req.ssh_port}"
-    lines = known_hosts.strip().splitlines()
-    if len(lines) != 1 or len(known_hosts) > 8192:
-        raise ValueError("Добавьте одну проверенную строку known_hosts для VPS")
-    fields = lines[0].split()
-    if len(fields) < 3 or fields[0] != expected:
-        raise ValueError(f"known_hosts должен начинаться с {expected}")
-    try:
-        serialization.load_ssh_public_key(" ".join(fields[1:3]).encode())
-    except (ValueError, TypeError) as exc:
-        raise ValueError("Invalid SSH host public key") from exc
+    if not known_hosts:
+        raise ValueError("Подтвердите ключ сервера перед первым подключением")
+    validate_host_key(req.ip, req.ssh_port, known_hosts)

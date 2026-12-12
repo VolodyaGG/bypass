@@ -38,7 +38,9 @@ with sync_playwright() as playwright:
     register(page, profile)
     register(other, profile + "-other")
     hosted = page.locator("#app").get_attribute("data-hosted") == "true"
-    assert first.request.post(base + "/api/deploy", form={"payload": "{}"}).status == (422 if hosted else 403)
+    assert first.request.post(base + "/api/deploy", form={"payload": "{}"}).status == (
+        422 if hosted else 403
+    )
     assert (
         first.request.post(
             base + "/api/deploy/demo",
@@ -74,6 +76,40 @@ with sync_playwright() as playwright:
     page.locator("#password").fill(password)
     page.get_by_role("button", name="Войти", exact=True).click()
     expect(page.locator("#last-demo-result")).to_contain_text("Симуляция завершена")
+    if hosted:
+        expect(page.locator("#vps-known-hosts")).to_have_count(0)
+        trust_calls = {"inspect": 0, "confirm": 0}
+
+        def inspect_mock(route):
+            trust_calls["inspect"] += 1
+            route.fulfill(
+                json={
+                    "needs_confirmation": trust_calls["confirm"] == 0,
+                    "changed": False,
+                    "fingerprint": "SHA256:smoke-test-public-key",
+                    "previous_fingerprint": None,
+                    "token": "mock-proof",
+                }
+            )
+
+        def confirm_mock(route):
+            trust_calls["confirm"] += 1
+            route.fulfill(json={"ok": True})
+
+        page.route("**/api/ssh/inspect", inspect_mock)
+        page.route("**/api/ssh/confirm", confirm_mock)
+        for accept in [False, True]:
+            page.evaluate("window.trustCheck = ensureSshTrust({ip:'1.2.3.4',ssh_port:22}); void 0")
+            expect(page.locator("#ssh-trust-dialog")).to_be_visible()
+            page.locator(
+                '#ssh-trust-dialog button[value="' + ("trust" if accept else "cancel") + '"]'
+            ).click()
+            assert page.evaluate("window.trustCheck") is accept
+        assert page.evaluate("ensureSshTrust({ip:'1.2.3.4',ssh_port:22})") is True
+        expect(page.locator("#ssh-trust-dialog")).not_to_be_visible()
+        assert trust_calls == {"inspect": 3, "confirm": 1}
+        page.unroute("**/api/ssh/inspect")
+        page.unroute("**/api/ssh/confirm")
     assert not errors, errors
     first.close()
     second.close()

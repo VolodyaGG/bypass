@@ -54,3 +54,11 @@ CREATE TABLE IF NOT EXISTS bypass_job_events (
     payload BYTEA NOT NULL,
     PRIMARY KEY (job_id,event_id)
 );
+
+CREATE TABLE IF NOT EXISTS bypass_ssh_hosts (
+    owner_id BIGINT NOT NULL REFERENCES bypass_accounts(id) ON DELETE CASCADE,
+    ip TEXT NOT NULL,
+    port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+    payload BYTEA NOT NULL,
+    PRIMARY KEY (owner_id, ip, port)
+);
