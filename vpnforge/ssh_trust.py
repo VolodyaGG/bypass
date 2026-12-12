@@ -69,9 +69,11 @@ async def scan_host_key(ip: str, port: int) -> str:
     try:
         async with asyncio.timeout(9):
             assert process.stdout is not None
-            output = await process.stdout.read(32769)
-            if len(output) > 32768:
-                raise ValueError("SSH server returned too much data")
+            output = bytearray()
+            while chunk := await process.stdout.read(4096):
+                output.extend(chunk)
+                if len(output) > 32768:
+                    raise ValueError("SSH server returned too much data")
             await process.wait()
         keys = []
         for line in output.decode("ascii", errors="replace").splitlines():

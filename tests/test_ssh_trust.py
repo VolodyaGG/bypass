@@ -118,3 +118,32 @@ async def test_cancel_stops_the_scanner(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert process.returncode == -9
+
+
+async def test_scanner_waits_for_complete_streamed_key(monkeypatch):
+    line = key()
+
+    class Process:
+        returncode = None
+        stdout = asyncio.StreamReader()
+
+        def kill(self):
+            self.returncode = -9
+
+        async def wait(self):
+            self.returncode = self.returncode or 0
+
+    process = Process()
+
+    async def finish_output():
+        await asyncio.sleep(0)
+        process.stdout.feed_data(line[30:].encode() + b"\n")
+        process.stdout.feed_eof()
+
+    async def spawn(*args, **kwargs):
+        process.stdout.feed_data(line[:30].encode())
+        asyncio.create_task(finish_output())
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    assert await ssh_trust.scan_host_key("1.2.3.4", 22) == line
