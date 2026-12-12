@@ -7,11 +7,11 @@
     <title>bypass v0.1.0</title>
     <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
     <link rel="stylesheet" href="/static/style.css?v=3">
-    <link rel="stylesheet" href="/static/workspace.css?v=9">
+    <link rel="stylesheet" href="/static/workspace.css?v=10">
     <link rel="icon" href="/static/favicon.svg?v=3" type="image/svg+xml">
 </head>
 <body class="bg-base text-text antialiased">
-    <div id="app" class="min-h-screen flex flex-col" data-profile="{{ profile }}" data-mode="demo">
+    <div id="app" class="min-h-screen flex flex-col" data-profile="{{ profile }}" data-mode="demo" data-hosted="{{ 'true' if hosted else 'false' }}">
         <header class="workspace-masthead">
             <div class="workspace-nav">
                 <span class="bypass-wordmark"><img src="/static/favicon.svg?v=3" width="32" height="32" alt="">bypass</span>
@@ -49,8 +49,20 @@
             <div class="launch-rail">
                 <div class="workspace-mode" role="group" aria-label="Режим запуска">
                     <button type="button" data-deploy-mode="demo" aria-pressed="true">{{ icon('flask') }} Демо</button>
-                    <button type="button" data-deploy-mode="real" aria-pressed="false">{{ icon('server-2') }} На VPS</button>
+                    {% if not public_demo %}<button type="button" data-deploy-mode="real" aria-pressed="false">{{ icon('server-2') }} На VPS</button>{% endif %}
                 </div>
+                {% if hosted %}
+                <div class="input-group">
+                    <label class="input-label" for="saved-servers">Мои серверы</label>
+                    <select id="saved-servers" class="input-field"><option value="">Новый сервер</option></select>
+                    <label class="input-label" for="saved-jobs">История запусков</label>
+                    <select id="saved-jobs" class="input-field"><option value="">Выберите запуск</option></select>
+                    <button id="cancel-history" type="button" class="btn btn-outline-secondary" disabled>Остановить выбранный запуск</button>
+                    <button id="refresh-history" type="button" class="btn btn-secondary">Обновить</button>
+                    <p class="workspace-hint" id="hosted-history-status" role="status">Данные доступны только вашему аккаунту.</p>
+                </div>
+                {% endif %}
+                {% if public_demo %}<p class="workspace-hint">Учебная версия · используйте тестовые данные.</p>{% endif %}
                 <p id="mode-description">Molecule проверит конфигурацию на этом компьютере.</p>
                 <button type="button" id="forge-btn" class="btn btn-primary">
                     <span id="deploy-button-label">Запустить демо</span>{{ icon('arrow-up-right') }}
@@ -110,12 +122,17 @@
                                         </div>
                                     </div>
                                     <div class="input-group" id="key-path-group">
-                                        <label class="input-label" for="vps-keypath">Key path</label>
+                                        {% if hosted %}
+                                        <label class="input-label" for="vps-keyfile">SSH private key</label>
+                                        <input type="file" id="vps-keyfile" class="input-field">
+                                        <p class="workspace-hint">Ключ без парольной фразы. Используется только на время запуска.</p>
+                                        {% else %}<label class="input-label" for="vps-keypath">Key path</label>{% endif %}
                                         <div class="input-wrapper">
                                             <span class="input-prefix">></span>
-                                            <input type="text" id="vps-keypath" data-field="vps.keyPath" placeholder="~/.ssh/id_ed25519" class="input-field">
+                                            <input {% if hosted %}hidden{% endif %} type="text" id="vps-keypath" data-field="vps.keyPath" placeholder="~/.ssh/id_ed25519" class="input-field">
                                         </div>
                                     </div>
+                                    {% if hosted %}<p class="workspace-hint">Ключ сервера проверяется автоматически и сохраняется после первого подтверждения.</p>{% endif %}
                                     <div class="input-group hidden" id="password-group">
                                         <label class="input-label" for="vps-password">Password</label>
                                         <div class="input-wrapper">
@@ -619,9 +636,28 @@
         </div>
     </div>
 
+    {% if hosted %}
+    <dialog id="ssh-trust-dialog" class="modal-content ssh-trust-dialog" aria-labelledby="ssh-trust-title" aria-describedby="ssh-trust-description">
+        <form method="dialog">
+            <div class="modal-header"><h2 id="ssh-trust-title">Доверять серверу?</h2></div>
+            <div class="modal-body">
+                <p id="ssh-trust-description"></p>
+                <p><strong id="ssh-trust-address"></strong></p>
+                <code id="ssh-trust-fingerprint" class="ssh-fingerprint"></code>
+                <p id="ssh-trust-previous" class="workspace-hint"></p>
+                <p class="workspace-hint">Сверить отпечаток можно в консоли провайдера VPS. Пароль отправится после подтверждения.</p>
+            </div>
+            <div class="modal-footer">
+                <button class="secondary-btn" value="cancel" autofocus>Отмена</button>
+                <button id="ssh-trust-accept" class="primary-btn" value="trust">Доверять и продолжить</button>
+            </div>
+        </form>
+    </dialog>
+    {% endif %}
+
     <!-- Toast Container -->
     <div id="toast-container" class="toast-container" role="status" aria-live="polite"></div>
 
-    <script src="/static/app.js?v=9"></script>
+    <script src="/static/app.js?v=10"></script>
 </body>
 </html>

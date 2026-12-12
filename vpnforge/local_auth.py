@@ -1,4 +1,4 @@
-"""Single-account authentication for the local control panel."""
+"""Password authentication with isolated sessions and legacy profile migration."""
 
 from __future__ import annotations
 
@@ -36,17 +36,36 @@ class LocalAuth:
         self.path.chmod(0o600)
         with self._connect() as db:
             db.executescript("""
-                CREATE TABLE IF NOT EXISTS account (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                CREATE TABLE IF NOT EXISTS accounts (
+                    id INTEGER PRIMARY KEY,
                     profile TEXT NOT NULL,
+                    profile_key TEXT NOT NULL UNIQUE,
                     salt BLOB NOT NULL,
                     password_hash BLOB NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS sessions (
                     token_hash BLOB PRIMARY KEY,
-                    expires_at INTEGER NOT NULL
+                    expires_at INTEGER NOT NULL,
+                    account_id INTEGER NOT NULL DEFAULT 1 REFERENCES accounts(id)
                 );
             """)
+            # Keep the original account and live cookies when upgrading an existing volume.
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='account'"
+            ).fetchone():
+                for account_id, profile, salt, digest in db.execute(
+                    "SELECT id, profile, salt, password_hash FROM account"
+                ).fetchall():
+                    db.execute(
+                        "INSERT OR IGNORE INTO accounts VALUES (?, ?, ?, ?, ?)",
+                        (account_id, profile, profile.casefold(), salt, digest),
+                    )
+                columns = {row[1] for row in db.execute("PRAGMA table_info(sessions)")}
+                if "account_id" not in columns:
+                    db.execute(
+                        "ALTER TABLE sessions ADD COLUMN account_id INTEGER NOT NULL DEFAULT 1"
+                    )
+                db.execute("DROP TABLE account")
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -55,38 +74,53 @@ class LocalAuth:
 
     def configured(self) -> bool:
         with self._connect() as db:
-            return db.execute("SELECT 1 FROM account WHERE id = 1").fetchone() is not None
+            return db.execute("SELECT 1 FROM accounts LIMIT 1").fetchone() is not None
 
     def create_account(self, profile: str, password: str) -> str | None:
+        return self.register_account(profile, password, single_account=True)
+
+    def register_account(
+        self, profile: str, password: str, *, single_account: bool = False
+    ) -> str | None:
         salt = secrets.token_bytes(16)
         digest = _password_hash(password, salt)
         with self._connect() as db:
+            # Serialize the count/insert so concurrent registrations respect the limit.
+            db.execute("BEGIN IMMEDIATE")
+            count = db.execute("SELECT count(*) FROM accounts").fetchone()[0]
+            if count >= (1 if single_account else 1000):
+                return None
             inserted = db.execute(
-                "INSERT OR IGNORE INTO account VALUES (1, ?, ?, ?)", (profile, salt, digest)
+                "INSERT OR IGNORE INTO accounts (profile, profile_key, salt, password_hash) "
+                "VALUES (?, ?, ?, ?)",
+                (profile, profile.casefold(), salt, digest),
             )
             if inserted.rowcount != 1:
                 return None
-            return self._new_session(db)
+            assert inserted.lastrowid is not None
+            return self._new_session(db, inserted.lastrowid)
 
     def sign_in(self, profile: str, password: str) -> str | None:
         with self._connect() as db:
             row = db.execute(
-                "SELECT profile, salt, password_hash FROM account WHERE id = 1"
+                "SELECT id, salt, password_hash FROM accounts WHERE profile_key = ?",
+                (profile.casefold(),),
             ).fetchone()
             if row is None:
                 return None
-            saved_profile, salt, digest = row
+            account_id, salt, digest = row
             password_matches = hmac.compare_digest(_password_hash(password, salt), digest)
-            if not password_matches or profile.casefold() != saved_profile.casefold():
+            if not password_matches:
                 return None
-            return self._new_session(db)
+            return self._new_session(db, account_id)
 
-    def _new_session(self, db: sqlite3.Connection) -> str:
+    def _new_session(self, db: sqlite3.Connection, account_id: int) -> str:
         token = secrets.token_urlsafe(32)
         now = int(time.time())
         db.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
         db.execute(
-            "INSERT INTO sessions VALUES (?, ?)", (_session_hash(token), now + SESSION_SECONDS)
+            "INSERT INTO sessions (token_hash, expires_at, account_id) VALUES (?, ?, ?)",
+            (_session_hash(token), now + SESSION_SECONDS, account_id),
         )
         return token
 
@@ -95,10 +129,9 @@ class LocalAuth:
             return None
         with self._connect() as db:
             row = db.execute(
-                """SELECT account.profile FROM account
-                   WHERE account.id = 1 AND EXISTS (
-                       SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at > ?
-                   )""",
+                """SELECT accounts.profile FROM accounts JOIN sessions
+                   ON accounts.id = sessions.account_id
+                   WHERE token_hash = ? AND expires_at > ?""",
                 (_session_hash(token), int(time.time())),
             ).fetchone()
             return str(row[0]) if row is not None else None

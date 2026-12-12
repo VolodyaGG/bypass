@@ -60,6 +60,11 @@ function initIcons() {
     });
 }
 
+const hosted = document.getElementById('app')?.dataset.hosted === 'true';
+function realStorageKey() {
+    return hosted ? `bypass-real:${document.getElementById('app').dataset.profile.toLowerCase()}` : 'vpnforge-state';
+}
+
 // LocalStorage helpers
 function savedDomain(dns = {}) {
     if (typeof dns.domain === 'string') return dns.domain;
@@ -81,7 +86,7 @@ function saveState() {
             toSave.vps = { ...state.vps, password: '' };
             toSave.dns = { domain: state.dns.domain, cfToken: '' };
             toSave.openflux = { ...state.openflux, encKey: '' };
-            localStorage.setItem('vpnforge-state', JSON.stringify(toSave));
+            localStorage.setItem(realStorageKey(), JSON.stringify(toSave));
         }
     } catch (error) {
         console.warn('Could not save workspace settings', error);
@@ -99,7 +104,7 @@ function readStoredObject(key) {
 }
 
 function loadState() {
-    const parsed = readStoredObject('vpnforge-state');
+    const parsed = readStoredObject(realStorageKey());
     formGroups.forEach(group => {
         Object.entries(formDefaults[group]).forEach(([key, fallback]) => {
             const value = parsed[group]?.[key];
@@ -545,7 +550,7 @@ function updateDeployControls() {
     document.getElementById('demo-fill-btn').classList.toggle('hidden', !demo);
     document.getElementById('demo-fill-btn').disabled = running;
     const cancel = document.getElementById('cancel-deploy-btn');
-    cancel.classList.toggle('hidden', !demo);
+    cancel.classList.remove('hidden');
     cancel.disabled = !running || !state.deploy.jobId;
     const hasLogs = state.deploy.logs.length > 0;
     document.getElementById('copy-log-btn').disabled = !hasLogs;
@@ -590,6 +595,29 @@ function clearTerminal() {
     document.getElementById('log-container').innerHTML = '';
 }
 
+async function ensureSshTrust(target) {
+    const result = await api('/api/ssh/inspect', {method: 'POST', body: target});
+    if (!result.needs_confirmation) return true;
+    const dialog = document.getElementById('ssh-trust-dialog');
+    document.getElementById('ssh-trust-title').textContent = result.changed
+        ? 'Ключ сервера изменился' : 'Первое подключение к серверу';
+    document.getElementById('ssh-trust-description').textContent = result.changed
+        ? 'Это может быть переустановка VPS или подмена сервера. Подтвердите новый ключ только если доверяете этому изменению.'
+        : 'Подтвердите доверие серверу. Мы сохраним его ключ в вашем аккаунте — при следующих подключениях это окно не понадобится.';
+    document.getElementById('ssh-trust-address').textContent = `${target.ip}:${target.ssh_port}`;
+    document.getElementById('ssh-trust-fingerprint').textContent = result.fingerprint;
+    document.getElementById('ssh-trust-previous').textContent = result.previous_fingerprint
+        ? `Предыдущий: ${result.previous_fingerprint}` : '';
+    dialog.returnValue = 'cancel';
+    const accepted = await new Promise(resolve => {
+        dialog.addEventListener('close', () => resolve(dialog.returnValue === 'trust'), {once: true});
+        dialog.showModal();
+    });
+    if (!accepted) return false;
+    await api('/api/ssh/confirm', {method: 'POST', body: {...target, token: result.token}});
+    return true;
+}
+
 // Both modes use the same controls and event stream.
 async function startDeployment() {
     if (state.deploy.running) return;
@@ -617,6 +645,17 @@ async function startDeployment() {
     if (!demo && state.protocols.openflux && !state.openflux.transport) {
         showFormError('Выберите транспорт OpenFlux.', 'transport-cups');
         return;
+    }
+    if (hosted && !demo) {
+        const key = document.getElementById('vps-keyfile').files[0];
+        if (state.vps.auth === 'key' && !key) {
+            showFormError('Выберите файл SSH-ключа.', 'vps-keyfile');
+            return;
+        }
+        if (state.vps.auth === 'password' && !state.vps.password) {
+            showFormError('Введите SSH-пароль.', 'vps-password');
+            return;
+        }
     }
     const domain = state.dns.domain.trim() || null;
     if (!demo && state.protocols.hysteria2 && !domain) {
@@ -651,7 +690,7 @@ async function startDeployment() {
             ip,
             ssh_user: state.vps.user,
             ssh_port: state.vps.port,
-            ssh_private_key_path: state.vps.auth === 'key' ? state.vps.keyPath : null,
+            ssh_private_key_path: !hosted && state.vps.auth === 'key' ? state.vps.keyPath : null,
             ssh_password: state.vps.auth === 'password' ? state.vps.password : null,
             domain: state.protocols.hysteria2 ? domain : null,
             protocols: state.protocols,
@@ -684,6 +723,11 @@ async function startDeployment() {
         // Prepare form data
         const formData = new FormData();
         formData.append('payload', JSON.stringify(deployRequest));
+        if (hosted && !demo) {
+            const key = document.getElementById('vps-keyfile').files[0];
+            if (state.vps.auth === 'key' && key) formData.append('ssh_key', key);
+
+        }
         
         // Add certificate files if Hysteria 2 is enabled
         if (!demo && state.protocols.hysteria2 && state.certs.source === 'upload') {
@@ -704,6 +748,13 @@ async function startDeployment() {
         updateDeployControls();
         focusJournal();
 
+        if (hosted && !demo) {
+            addLogLine('Проверяем SSH-ключ сервера…');
+            if (!await ensureSshTrust({ip, ssh_port: Number(deployRequest.ssh_port)})) {
+                completeDeployment('cancelled');
+                return;
+            }
+        }
         const path = demo ? '/api/deploy/demo' : '/api/deploy';
         const response = await api(path, { method: 'POST', form: formData });
         state.deploy.jobId = response.job_id;
@@ -770,6 +821,7 @@ function completeDeployment(status, error = '') {
     addLogLine(summary, { success: 'success', failed: 'error', cancelled: 'warning' }[status]);
     setDeployStatus(status, error);
     updateDeployControls();
+    if (hosted) refreshHostedHistory();
 }
 
 function clearClientResults() {
@@ -1264,9 +1316,78 @@ function initFormFromState() {
     updateSectionVisibility();
 }
 
+async function refreshHostedHistory() {
+    if (!hosted) return;
+    const status = document.getElementById('hosted-history-status');
+    try {
+        const [servers, jobs] = await Promise.all([
+            fetch('/api/servers').then(r => { if (!r.ok) throw Error(); return r.json(); }),
+            fetch('/api/jobs').then(r => { if (!r.ok) throw Error(); return r.json(); })
+        ]);
+        const serverSelect = document.getElementById('saved-servers');
+        serverSelect.replaceChildren(new Option('Новый сервер', ''));
+        servers.forEach(ip => serverSelect.add(new Option(ip, ip)));
+        const jobSelect = document.getElementById('saved-jobs');
+        jobSelect.replaceChildren(new Option('Выберите запуск', ''));
+        jobs.forEach(job => jobSelect.add(new Option(
+            `${job.mode} · ${job.ip} · ${job.status} · ${job.created_at}`, job.job_id)));
+        status.textContent = 'Прерванный запуск: проверьте VPS перед повтором. Автоповтора нет.';
+    } catch { status.textContent = 'Не удалось загрузить историю. Повторите позже.'; }
+}
+
+function initHostedHistory() {
+    if (!hosted) return;
+    document.getElementById('refresh-history').addEventListener('click', refreshHostedHistory);
+    document.getElementById('cancel-history').addEventListener('click', async () => {
+        const selected = document.getElementById('saved-jobs').value;
+        if (!selected) return;
+        try {
+            await api(`/api/deploy/cancel/${encodeURIComponent(selected)}`, {method: 'POST'});
+            await refreshHostedHistory();
+        } catch (error) { document.getElementById('hosted-history-status').textContent = error.message; }
+    });
+    document.getElementById('saved-servers').addEventListener('change', async event => {
+        if (!event.target.value || state.deploy.running) return;
+        switchMode('real');
+        state.vps.ip = event.target.value;
+        document.getElementById('vps-ip').value = state.vps.ip;
+        try {
+            const response = await fetch('/api/secrets/load', {method: 'POST',
+                headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ip: state.vps.ip})});
+            if (!response.ok) throw Error();
+            const config = await response.json();
+            state.protocols = config.protocols;
+            state.dns.domain = config.domain || '';
+            initFormFromState();
+            await refreshRealClients(state.vps.ip);
+        } catch { showFormError('Не удалось загрузить сервер.', 'saved-servers'); }
+    });
+    let historyStream;
+    document.getElementById('saved-jobs').addEventListener('change', event => {
+        if (historyStream) historyStream.close();
+        document.getElementById('cancel-history').disabled = !event.target.value;
+        if (!event.target.value || state.deploy.running) return;
+        const status = document.getElementById('hosted-history-status');
+        status.textContent = '';
+        historyStream = new EventSource(`/api/deploy/stream/${encodeURIComponent(event.target.value)}`);
+        historyStream.addEventListener('log', event => {
+            status.textContent = (status.textContent + '\n' + JSON.parse(event.data).line).slice(-20000);
+        });
+        historyStream.addEventListener('done', event => {
+            const result = JSON.parse(event.data);
+            status.textContent += `\n${result.status}: ${result.error || ''}`;
+            document.getElementById('cancel-history').disabled = true;
+            historyStream.close();
+        });
+        historyStream.onerror = () => { status.textContent += '\nСвязь прервана. Обновите историю.'; historyStream.close(); };
+    });
+    refreshHostedHistory();
+}
+
 // Initialize app
 function init() {
     loadState();
+    initHostedHistory();
     initIcons();
     initFormFromState();
     setupFormInputs();

@@ -28,11 +28,9 @@ async def run(
         json.dumps({"demo_spec": demo_spec}), encoding="utf-8"
     )
 
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith(("ANSIBLE_", "MOLECULE_", "VPNFORGE_"))
-    }
+    # Never pass cloud credentials into locally executed Ansible/Molecule.
+    allowed = {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT"}
+    env = {key: value for key, value in os.environ.items() if key in allowed}
     env.update(
         ANSIBLE_HOME=str(work_dir / ".ansible"),
         ANSIBLE_NOCOLOR="1",

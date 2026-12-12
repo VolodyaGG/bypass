@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
+
+# Never connect unit tests to a developer's production .env.local.
+os.environ["VPNFORGE_DATABASE_URL"] = ""
+os.environ["VPNFORGE_DATABASE_URL_UNPOOLED"] = ""
 from sse_starlette.sse import AppStatus
 
 

@@ -46,7 +46,8 @@ def build_xray_config(secrets: Secrets) -> dict[str, Any]:
         "inbounds": [
             {
                 "tag": "vless-reality-tcp",
-                "listen": "0.0.0.0",
+                # Public VPN listener on the target VPS must accept clients.
+                "listen": "0.0.0.0",  # nosec B104
                 "port": 443,
                 "protocol": "vless",
                 "settings": {
