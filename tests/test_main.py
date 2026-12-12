@@ -82,7 +82,7 @@ class FakeCF:
 
 
 def _write_valid_cert(tmp_path: Path) -> tuple[Path, Path]:
-    now = dt.datetime(2026, 9, 14, 12, 0, 0, tzinfo=dt.UTC)
+    now = dt.datetime.now(dt.UTC)
     key = ec.generate_private_key(ec.SECP256R1())
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "node1.example.com")])
     cert = (
