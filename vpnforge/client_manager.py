@@ -112,13 +112,8 @@ class ClientManager:
             return target
 
     def rotate_all(self, ip: str) -> list[Client]:
+        """Regenerate client secrets atomically, retaining a pre-rotation snapshot."""
         with self._store.transaction(ip):
-            """Regenerate all client-bound secrets, keeping ids and labels.
-
-            Reality/Hysteria server keys, domain, protocols, cloudflare state
-            and cert info are preserved. A snapshot of the pre-rotation file
-            is written to <root>/_archive/.
-            """
             snapshot_path = self._store.snapshot(ip, tag="rotate")
             logger.info("Snapshot before rotate_all for %s: %s", ip, snapshot_path)
 
