@@ -780,6 +780,7 @@ function completeDeployment(status, error = '') {
     addLogLine(summary, { success: 'success', failed: 'error', cancelled: 'warning' }[status]);
     setDeployStatus(status, error);
     updateDeployControls();
+    if (hosted) refreshHostedHistory();
 }
 
 function clearClientResults() {
@@ -1296,6 +1297,14 @@ async function refreshHostedHistory() {
 function initHostedHistory() {
     if (!hosted) return;
     document.getElementById('refresh-history').addEventListener('click', refreshHostedHistory);
+    document.getElementById('cancel-history').addEventListener('click', async () => {
+        const selected = document.getElementById('saved-jobs').value;
+        if (!selected) return;
+        try {
+            await api(`/api/deploy/cancel/${encodeURIComponent(selected)}`, {method: 'POST'});
+            await refreshHostedHistory();
+        } catch (error) { document.getElementById('hosted-history-status').textContent = error.message; }
+    });
     document.getElementById('saved-servers').addEventListener('change', async event => {
         if (!event.target.value || state.deploy.running) return;
         switchMode('real');
@@ -1315,6 +1324,7 @@ function initHostedHistory() {
     let historyStream;
     document.getElementById('saved-jobs').addEventListener('change', event => {
         if (historyStream) historyStream.close();
+        document.getElementById('cancel-history').disabled = !event.target.value;
         if (!event.target.value || state.deploy.running) return;
         const status = document.getElementById('hosted-history-status');
         status.textContent = '';
@@ -1325,6 +1335,7 @@ function initHostedHistory() {
         historyStream.addEventListener('done', event => {
             const result = JSON.parse(event.data);
             status.textContent += `\n${result.status}: ${result.error || ''}`;
+            document.getElementById('cancel-history').disabled = true;
             historyStream.close();
         });
         historyStream.onerror = () => { status.textContent += '\nСвязь прервана. Обновите историю.'; historyStream.close(); };
