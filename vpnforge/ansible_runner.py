@@ -165,6 +165,7 @@ class AnsibleRunner:
             allowed = {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "ANSIBLE_HOME"}
             env = {k: v for k, v in env.items() if k in allowed}
             env["ANSIBLE_FORKS"] = "1"
+            env["ANSIBLE_HOST_KEY_CHECKING"] = "True"
         env["ANSIBLE_FORCE_COLOR"] = "0"
         env["ANSIBLE_NOCOLOR"] = "1"
         env["PYTHONUNBUFFERED"] = "1"

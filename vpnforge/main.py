@@ -11,6 +11,7 @@ import shutil
 import tempfile
 import time
 import uuid
+from collections import deque
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import suppress
 from contextvars import ContextVar
@@ -1157,10 +1158,10 @@ async def _run_deploy(
 
         job.emit("log", "running ansible-playbook")
         run = await ctx.runner.run(PLAYBOOK, inventory_path)
-        log_acc: list[str] = []
+        log_acc: deque[str] = deque(maxlen=200)
         try:
             async for line in run:
-                log_acc.append(line)
+                log_acc.append(line[:65536])
                 # Hosted logs never expose remote output: it can contain credentials.
                 if not ctx.settings.hosted:
                     job.emit("log", line)

@@ -253,3 +253,4 @@ def test_hosted_runner_excludes_cloud_credentials(
     env = AnsibleRunner(tmp_path, hosted=True)._build_env()
     assert not {"DATABASE_URL", "RENDER_API_KEY", "VPNFORGE_SECRETS_ENCRYPTION_KEY"} & env.keys()
     assert env["ANSIBLE_FORKS"] == "1"
+    assert env["ANSIBLE_HOST_KEY_CHECKING"] == "True"
