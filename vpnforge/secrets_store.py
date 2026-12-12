@@ -10,7 +10,8 @@ import os
 import re
 import shutil
 import tempfile
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -42,6 +43,11 @@ class SecretsStore:
         # Best-effort: directory itself only accessible to owner.
         with suppress(OSError):
             os.chmod(self.root, 0o700)
+
+    @contextmanager
+    def transaction(self, ip: str) -> Iterator[None]:
+        """Local mode performs mutations synchronously in its single worker."""
+        yield
 
     # ---------- paths ----------
 

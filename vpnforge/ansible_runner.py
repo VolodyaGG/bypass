@@ -88,9 +88,7 @@ class AnsibleRun:
                     return
 
                 try:
-                    raw = await asyncio.wait_for(
-                        self._proc.stdout.readline(), timeout=remaining
-                    )
+                    raw = await asyncio.wait_for(self._proc.stdout.readline(), timeout=remaining)
                 except TimeoutError:
                     await self._kill_and_mark_timeout()
                     return
@@ -148,10 +146,12 @@ class AnsibleRunner:
         project_root: Path,
         ansible_bin: str = "ansible-playbook",
         timeout: float = DEFAULT_TIMEOUT,
+        hosted: bool = False,
     ) -> None:
         self._root = Path(project_root)
         self._bin = ansible_bin
         self._timeout = timeout
+        self._hosted = hosted
 
     def _resolve_bin(self) -> str:
         path = shutil.which(self._bin)
@@ -161,6 +161,10 @@ class AnsibleRunner:
 
     def _build_env(self) -> dict[str, str]:
         env = dict(os.environ)
+        if self._hosted:
+            allowed = {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "ANSIBLE_HOME"}
+            env = {k: v for k, v in env.items() if k in allowed}
+            env["ANSIBLE_FORKS"] = "1"
         env["ANSIBLE_FORCE_COLOR"] = "0"
         env["ANSIBLE_NOCOLOR"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
@@ -177,9 +181,7 @@ class AnsibleRunner:
         extra_vars_file: Path | None,
     ) -> list[str]:
         if extra_vars is not None and extra_vars_file is not None:
-            raise AnsibleError(
-                "pass either extra_vars or extra_vars_file, not both"
-            )
+            raise AnsibleError("pass either extra_vars or extra_vars_file, not both")
 
         argv = [
             self._resolve_bin(),
@@ -221,6 +223,7 @@ class AnsibleRunner:
             stderr=asyncio.subprocess.STDOUT,
             cwd=str(self._root),
             env=env,
+            start_new_session=self._hosted,
         )
 
-        return AnsibleRun(proc, timeout=self._timeout)
+        return AnsibleRun(proc, timeout=self._timeout, process_group=self._hosted)

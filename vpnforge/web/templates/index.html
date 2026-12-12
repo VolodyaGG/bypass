@@ -11,7 +11,7 @@
     <link rel="icon" href="/static/favicon.svg?v=3" type="image/svg+xml">
 </head>
 <body class="bg-base text-text antialiased">
-    <div id="app" class="min-h-screen flex flex-col" data-profile="{{ profile }}" data-mode="demo">
+    <div id="app" class="min-h-screen flex flex-col" data-profile="{{ profile }}" data-mode="demo" data-hosted="{{ 'true' if hosted else 'false' }}">
         <header class="workspace-masthead">
             <div class="workspace-nav">
                 <span class="bypass-wordmark"><img src="/static/favicon.svg?v=3" width="32" height="32" alt="">bypass</span>
@@ -51,6 +51,16 @@
                     <button type="button" data-deploy-mode="demo" aria-pressed="true">{{ icon('flask') }} Демо</button>
                     {% if not public_demo %}<button type="button" data-deploy-mode="real" aria-pressed="false">{{ icon('server-2') }} На VPS</button>{% endif %}
                 </div>
+                {% if hosted %}
+                <div class="input-group">
+                    <label class="input-label" for="saved-servers">Мои серверы</label>
+                    <select id="saved-servers" class="input-field"><option value="">Новый сервер</option></select>
+                    <label class="input-label" for="saved-jobs">История запусков</label>
+                    <select id="saved-jobs" class="input-field"><option value="">Выберите запуск</option></select>
+                    <button id="refresh-history" type="button" class="btn btn-secondary">Обновить</button>
+                    <p class="workspace-hint" id="hosted-history-status" role="status">Данные доступны только вашему аккаунту.</p>
+                </div>
+                {% endif %}
                 {% if public_demo %}<p class="workspace-hint">Учебная версия · используйте тестовые данные.</p>{% endif %}
                 <p id="mode-description">Molecule проверит конфигурацию на этом компьютере.</p>
                 <button type="button" id="forge-btn" class="btn btn-primary">
@@ -111,12 +121,23 @@
                                         </div>
                                     </div>
                                     <div class="input-group" id="key-path-group">
-                                        <label class="input-label" for="vps-keypath">Key path</label>
+                                        {% if hosted %}
+                                        <label class="input-label" for="vps-keyfile">SSH private key</label>
+                                        <input type="file" id="vps-keyfile" class="input-field">
+                                        <p class="workspace-hint">Ключ без парольной фразы. Используется только на время запуска.</p>
+                                        {% else %}<label class="input-label" for="vps-keypath">Key path</label>{% endif %}
                                         <div class="input-wrapper">
                                             <span class="input-prefix">></span>
-                                            <input type="text" id="vps-keypath" data-field="vps.keyPath" placeholder="~/.ssh/id_ed25519" class="input-field">
+                                            <input {% if hosted %}hidden{% endif %} type="text" id="vps-keypath" data-field="vps.keyPath" placeholder="~/.ssh/id_ed25519" class="input-field">
                                         </div>
                                     </div>
+                                    {% if hosted %}
+                                    <div class="input-group" data-real-only>
+                                        <label class="input-label" for="vps-known-hosts">SSH host key (known_hosts)</label>
+                                        <textarea id="vps-known-hosts" class="input-field" rows="3" placeholder="203.0.113.1 ssh-ed25519 AAAA…"></textarea>
+                                        <p class="workspace-hint">Сверьте ключ сервера через консоль провайдера. Для другого порта: [IP]:порт.</p>
+                                    </div>
+                                    {% endif %}
                                     <div class="input-group hidden" id="password-group">
                                         <label class="input-label" for="vps-password">Password</label>
                                         <div class="input-wrapper">

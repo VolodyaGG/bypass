@@ -25,6 +25,8 @@ class Settings(BaseSettings):
 
     cf_api_token: str = Field(default="")
     public_demo: bool = False
+    hosted: bool = False
+    secrets_encryption_key: SecretStr = SecretStr("")
     demo_profile: str = "reviewer"
     demo_password: SecretStr = SecretStr("")
     public_host: str = ""

@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 
 from vpnforge import crypto_utils
 from vpnforge.models import Client, Secrets
-from vpnforge.secrets_store import SecretsStore
+from vpnforge.repository import SecretsRepository
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ class ClientConflict(ClientError):
 class ClientManager:
     """Mutates Client entries inside a Secrets document via SecretsStore."""
 
-    def __init__(self, store: SecretsStore) -> None:
+    def __init__(self, store: SecretsRepository) -> None:
         self._store = store
 
     # ---------- read ----------
@@ -54,82 +54,88 @@ class ClientManager:
     # ---------- write ----------
 
     def add_client(self, ip: str, label: str) -> Client:
-        label = label.strip()
-        if not label:
-            raise ClientError("label must not be empty")
+        with self._store.transaction(ip):
+            label = label.strip()
+            if not label:
+                raise ClientError("label must not be empty")
 
-        secrets = self._store.load(ip)
-        self._assert_label_unique(secrets, label, ignore_id=None)
+            secrets = self._store.load(ip)
+            self._assert_label_unique(secrets, label, ignore_id=None)
 
-        client = self._make_client(label=label)
-        secrets.clients.append(client)
-        self._store.save(secrets)
-        logger.info("Added client %s (%s) to %s", client.id, client.label, ip)
-        return client
+            client = self._make_client(label=label)
+            secrets.clients.append(client)
+            self._store.save(secrets)
+            logger.info("Added client %s (%s) to %s", client.id, client.label, ip)
+            return client
 
     def remove_client(self, ip: str, client_id: str) -> None:
-        secrets = self._store.load(ip)
-        before = len(secrets.clients)
-        secrets.clients = [c for c in secrets.clients if c.id != client_id]
-        if len(secrets.clients) == before:
-            raise ClientNotFound(f"client {client_id!r} not found for {ip}")
-        self._store.save(secrets)
-        logger.info("Removed client %s from %s", client_id, ip)
+        with self._store.transaction(ip):
+            secrets = self._store.load(ip)
+            before = len(secrets.clients)
+            secrets.clients = [c for c in secrets.clients if c.id != client_id]
+            if len(secrets.clients) == before:
+                raise ClientNotFound(f"client {client_id!r} not found for {ip}")
+            self._store.save(secrets)
+            logger.info("Removed client %s from %s", client_id, ip)
 
     def rename_client(self, ip: str, client_id: str, label: str) -> Client:
-        label = label.strip()
-        if not label:
-            raise ClientError("label must not be empty")
+        with self._store.transaction(ip):
+            label = label.strip()
+            if not label:
+                raise ClientError("label must not be empty")
 
-        secrets = self._store.load(ip)
-        self._assert_label_unique(secrets, label, ignore_id=client_id)
+            secrets = self._store.load(ip)
+            self._assert_label_unique(secrets, label, ignore_id=client_id)
 
-        target = self._find(secrets, client_id)
-        target.label = label
-        self._store.save(secrets)
-        logger.info("Renamed client %s -> %s on %s", client_id, label, ip)
-        return target
+            target = self._find(secrets, client_id)
+            target.label = label
+            self._store.save(secrets)
+            logger.info("Renamed client %s -> %s on %s", client_id, label, ip)
+            return target
 
     def disable_client(self, ip: str, client_id: str) -> Client:
-        secrets = self._store.load(ip)
-        target = self._find(secrets, client_id)
-        target.disabled = True
-        self._store.save(secrets)
-        logger.info("Disabled client %s on %s", client_id, ip)
-        return target
+        with self._store.transaction(ip):
+            secrets = self._store.load(ip)
+            target = self._find(secrets, client_id)
+            target.disabled = True
+            self._store.save(secrets)
+            logger.info("Disabled client %s on %s", client_id, ip)
+            return target
 
     def enable_client(self, ip: str, client_id: str) -> Client:
-        secrets = self._store.load(ip)
-        target = self._find(secrets, client_id)
-        target.disabled = False
-        self._store.save(secrets)
-        logger.info("Enabled client %s on %s", client_id, ip)
-        return target
+        with self._store.transaction(ip):
+            secrets = self._store.load(ip)
+            target = self._find(secrets, client_id)
+            target.disabled = False
+            self._store.save(secrets)
+            logger.info("Enabled client %s on %s", client_id, ip)
+            return target
 
     def rotate_all(self, ip: str) -> list[Client]:
-        """Regenerate all client-bound secrets, keeping ids and labels.
+        with self._store.transaction(ip):
+            """Regenerate all client-bound secrets, keeping ids and labels.
 
-        Reality/Hysteria server keys, domain, protocols, cloudflare state
-        and cert info are preserved. A snapshot of the pre-rotation file
-        is written to <root>/_archive/.
-        """
-        snapshot_path = self._store.snapshot(ip, tag="rotate")
-        logger.info("Snapshot before rotate_all for %s: %s", ip, snapshot_path)
+            Reality/Hysteria server keys, domain, protocols, cloudflare state
+            and cert info are preserved. A snapshot of the pre-rotation file
+            is written to <root>/_archive/.
+            """
+            snapshot_path = self._store.snapshot(ip, tag="rotate")
+            logger.info("Snapshot before rotate_all for %s: %s", ip, snapshot_path)
 
-        secrets = self._store.load(ip)
-        now = datetime.now(UTC)
+            secrets = self._store.load(ip)
+            now = datetime.now(UTC)
 
-        for c in secrets.clients:
-            c.vless_uuid = crypto_utils.generate_uuid4()
-            c.hysteria_user = _user_from_label(c.label)
-            c.hysteria_pass = crypto_utils.generate_password(32)
-            c.sub_token = crypto_utils.generate_sub_token()
-            # keep c.id, c.label, c.created_at, c.disabled
-            _ = now  # reserved for future use if we add rotated_at
+            for c in secrets.clients:
+                c.vless_uuid = crypto_utils.generate_uuid4()
+                c.hysteria_user = _user_from_label(c.label)
+                c.hysteria_pass = crypto_utils.generate_password(32)
+                c.sub_token = crypto_utils.generate_sub_token()
+                # keep c.id, c.label, c.created_at, c.disabled
+                _ = now  # reserved for future use if we add rotated_at
 
-        self._store.save(secrets)
-        logger.info("Rotated %d clients for %s", len(secrets.clients), ip)
-        return list(secrets.clients)
+            self._store.save(secrets)
+            logger.info("Rotated %d clients for %s", len(secrets.clients), ip)
+            return list(secrets.clients)
 
     # ---------- internals ----------
 
@@ -139,9 +145,7 @@ class ClientManager:
                 return c
         raise ClientNotFound(f"client {client_id!r} not found")
 
-    def _assert_label_unique(
-        self, secrets: Secrets, label: str, *, ignore_id: str | None
-    ) -> None:
+    def _assert_label_unique(self, secrets: Secrets, label: str, *, ignore_id: str | None) -> None:
         needle = label.lower()
         for c in secrets.clients:
             if c.id == ignore_id:
@@ -177,11 +181,39 @@ def _user_from_label(label: str) -> str:
 
 
 _RU_MAP = {
-    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
-    "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
-    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
-    "ф": "f", "х": "h", "ц": "c", "ч": "ch", "ш": "sh", "щ": "sch",
-    "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+    "а": "a",
+    "б": "b",
+    "в": "v",
+    "г": "g",
+    "д": "d",
+    "е": "e",
+    "ё": "e",
+    "ж": "zh",
+    "з": "z",
+    "и": "i",
+    "й": "y",
+    "к": "k",
+    "л": "l",
+    "м": "m",
+    "н": "n",
+    "о": "o",
+    "п": "p",
+    "р": "r",
+    "с": "s",
+    "т": "t",
+    "у": "u",
+    "ф": "f",
+    "х": "h",
+    "ц": "c",
+    "ч": "ch",
+    "ш": "sh",
+    "щ": "sch",
+    "ъ": "",
+    "ы": "y",
+    "ь": "",
+    "э": "e",
+    "ю": "yu",
+    "я": "ya",
 }
 
 

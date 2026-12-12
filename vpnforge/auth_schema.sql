@@ -12,3 +12,45 @@ CREATE TABLE IF NOT EXISTS bypass_sessions (
     account_id BIGINT NOT NULL REFERENCES bypass_accounts(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS bypass_sessions_expiry ON bypass_sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS bypass_servers (
+    owner_id BIGINT NOT NULL REFERENCES bypass_accounts(id) ON DELETE CASCADE,
+    server_key TEXT NOT NULL,
+    payload BYTEA NOT NULL,
+    PRIMARY KEY (owner_id, server_key)
+);
+CREATE TABLE IF NOT EXISTS bypass_server_snapshots (
+    owner_id BIGINT NOT NULL,
+    server_key TEXT NOT NULL,
+    snapshot_id TEXT NOT NULL,
+    payload BYTEA NOT NULL,
+    PRIMARY KEY (owner_id, server_key),
+    FOREIGN KEY (owner_id,server_key) REFERENCES bypass_servers ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS bypass_subscriptions (
+    token_hash BYTEA PRIMARY KEY,
+    owner_id BIGINT NOT NULL,
+    server_key TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    FOREIGN KEY (owner_id,server_key) REFERENCES bypass_servers ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS bypass_jobs (
+    job_id TEXT PRIMARY KEY,
+    owner_id BIGINT NOT NULL REFERENCES bypass_accounts(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('real','demo')),
+    target TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending','running','success','failed','cancelled','interrupted')),
+    error TEXT,
+    worker TEXT NOT NULL,
+    lease_until TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS bypass_one_active_job ON bypass_jobs ((true))
+    WHERE status IN ('pending','running');
+CREATE TABLE IF NOT EXISTS bypass_job_events (
+    job_id TEXT NOT NULL REFERENCES bypass_jobs(job_id) ON DELETE CASCADE,
+    event_id BIGINT NOT NULL,
+    payload BYTEA NOT NULL,
+    PRIMARY KEY (job_id,event_id)
+);

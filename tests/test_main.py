@@ -36,6 +36,9 @@ class FakeAnsibleRun:
         self.timed_out = timed_out
         self.tail = "\n".join(self._lines[-5:])
 
+    async def aclose(self) -> None:
+        pass
+
     async def __aiter__(self):  # type: ignore[no-untyped-def]
         for line in self._lines:
             yield line

@@ -122,9 +122,7 @@ def build_group_vars(
             "server_ip": secrets.ip,
             "server_domain": secrets.domain,
             "clients_json_path": clients_json_path,
-            "subscription_scheme": "https"
-            if secrets.protocols.hysteria2
-            else "http",
+            "subscription_scheme": "https" if secrets.protocols.hysteria2 else "http",
             "subscription_port": 8444 if secrets.protocols.hysteria2 else 8080,
         },
         "protocols": {
@@ -205,10 +203,20 @@ def build_group_vars(
 # ---------- serialization ----------
 
 
-def dump_group_vars(gv: dict[str, Any]) -> str:
+class _UnsafeStringsDumper(yaml.SafeDumper):  # type: ignore[misc]
+    pass
+
+
+_UnsafeStringsDumper.add_representer(
+    str, lambda dumper, value: dumper.represent_scalar("!unsafe", value)
+)
+
+
+def dump_group_vars(gv: dict[str, Any], *, unsafe: bool = False) -> str:
     """Deterministic YAML dump for golden tests and for writing to disk."""
-    dumped = yaml.safe_dump(
+    dumped = yaml.dump(
         gv,
+        Dumper=_UnsafeStringsDumper if unsafe else yaml.SafeDumper,
         default_flow_style=False,
         allow_unicode=True,
         sort_keys=False,

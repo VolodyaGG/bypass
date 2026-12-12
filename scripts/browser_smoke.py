@@ -37,7 +37,8 @@ with sync_playwright() as playwright:
 
     register(page, profile)
     register(other, profile + "-other")
-    assert first.request.post(base + "/api/deploy", form={"payload": "{}"}).status == 403
+    hosted = page.locator("#app").get_attribute("data-hosted") == "true"
+    assert first.request.post(base + "/api/deploy", form={"payload": "{}"}).status == (422 if hosted else 403)
     assert (
         first.request.post(
             base + "/api/deploy/demo",
